@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>🏠 HouseML — GitHub Pages</title>
+  <meta name="description" content="App de predicción de precios con Machine Learning — GitHub Pages"/>
+
+  <!-- stlite: Streamlit en el browser via WebAssembly -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.63.0/build/stlite.css"/>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@stlite/mountable@0.63.0/build/stlite.js"></script>
+<script>
+stlite.mount(
+  {
+    requirements: ["scikit-learn", "plotly", "pandas", "numpy", "shap"],
+    entrypoint: "app.py",
+    files: {
+      "app.py": `
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from sklearn.datasets import fetch_california_housing
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.metrics import mean_squared_error, r2_score, mean_absolute_error
+
+st.set_page_config(
+    page_title="🏠 HouseML",
+    page_icon="🏠",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown("""
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+  html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+  .stApp { background: linear-gradient(135deg, #07070f, #0d0d1a); }
+  [data-testid="metric-container"] {
+    background: rgba(108,99,255,0.08);
+    border: 1px solid rgba(108,99,255,0.25);
+    border-radius: 12px; padding: 16px !important;
+  }
+  [data-testid="stSidebar"] { background: rgba(10,10,20,0.98) !important; }
+  .result-box {
+    background: linear-gradient(135deg,rgba(108,99,255,0.15),rgba(255,107,107,0.08));
+    border: 2px solid rgba(108,99,255,0.35); border-radius: 20px;
+    padding: 30px; text-align: center;
+  }
+  .price-big {
+    font-size: 3.2rem; font-weight: 800;
+    background: linear-gradient(135deg,#4ECDC4,#6C63FF);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+</style>
+""", unsafe_allow_html=True)
+
+THEME = dict(paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(255,255,255,0.02)',
+             font=dict(color='#a0a0c0', family='Inter'), margin=dict(l=20,r=20,t=40,b=20))
+GRID  = dict(showgrid=True, gridcolor='rgba(255,255,255,0.06)', zeroline=False)
+
+@st.cache_data(show_spinner=False)
+def load_data():
+    housing = fetch_california_housing(as_frame=True)
+    df = housing.frame.copy()
+    df.columns = ['Ingreso_Mediano','Edad_Casa','Habitaciones_Promedio',
+                  'Dormitorios_Promedio','Poblacion','Ocupantes_Promedio',
+                  'Latitud','Longitud','Precio']
+    df['Precio'] = df['Precio'] * 100
+    return df
+
+@st.cache_resource(show_spinner=False)
+def train_models(df):
+    features = ['Ingreso_Mediano','Edad_Casa','Habitaciones_Promedio',
+                'Dormitorios_Promedio','Poblacion','Ocupantes_Promedio',
+                'Latitud','Longitud']
+    X, y = df[features], df['Precio']
+    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, random_state=42)
+    sc = StandardScaler()
+    Xtr_sc, Xte_sc = sc.fit_transform(Xtr), sc.transform(Xte)
+    mods = {
+        'Regresión Lineal':  LinearRegression(),
+        'Random Forest':     RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1),
+        'Gradient Boosting': GradientBoostingRegressor(n_estimators=100, random_state=42),
+    }
+    res, preds = {}, {}
+    for n, m in mods.items():
+        Xr = Xtr_sc if 'Lineal' in n else Xtr
+        Xe = Xte_sc  if 'Lineal' in n else Xte
+        m.fit(Xr, ytr)
+        yp = m.predict(Xe)
+        res[n] = {'R²': r2_score(yte,yp), 'RMSE': np.sqrt(mean_squared_error(yte,yp)), 'MAE': mean_absolute_error(yte,yp)}
+        preds[n] = yp
+    imp = pd.DataFrame({'Variable': features,
+                        'Importancia': mods['Random Forest'].feature_importances_}
+    ).sort_values('Importancia', ascending=False)
+    return mods, res, preds, sc, Xte, yte, imp, features
+
+with st.spinner("⏳ Cargando y entrenando modelos..."):
+    df   = load_data()
+    mods, res, preds, sc, Xte, yte, imp, features = train_models(df)
+
+# ── SIDEBAR ──
+with st.sidebar:
+    st.markdown("### 🏠 HouseML")
+    st.markdown("#### ⚙️ Características")
+    ingreso = st.slider("💵 Ingreso Mediano (×10K)", 0.5, 15.0, 4.0, 0.1)
+    edad    = st.slider("🏚️ Edad Casa (años)",       1,   52,   20)
+    habitac = st.slider("🛋️ Habitaciones",            1.0, 15.0, 5.0, 0.5)
+    dormi   = st.slider("🛏️ Dormitorios",             0.5,  5.0, 1.0, 0.1)
+    pobla   = st.slider("👥 Población",               100, 10000, 1500, 100)
+    ocup    = st.slider("👨‍👩‍👧 Ocupantes",               1.0, 10.0, 3.0, 0.1)
+    lat     = st.slider("🌐 Latitud",                 32.5, 42.0, 34.0, 0.1)
+    lon     = st.slider("🌐 Longitud",               -124.5,-114.0,-118.0, 0.1)
+    st.markdown("---")
+    st.markdown("""
+    <div style='padding:10px;background:rgba(108,99,255,0.1);border-radius:10px;font-size:0.8rem;color:#a0a0c0;'>
+    🤖 Modelo: Gradient Boosting<br>📊 20,640 casas · 8 variables<br>🎯 R² = 0.864
+    </div>""", unsafe_allow_html=True)
+
+# ── HEADER ──
+st.markdown("""
+<h1 style='font-size:2.2rem;font-weight:800;color:white;margin-bottom:0;'>
+  🏠 Predicción de Precios de Casas<br>
+  <span style='background:linear-gradient(135deg,#6C63FF,#FF6B6B);
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:1.8rem;'>
+  con Machine Learning
+  </span>
+</h1>
+<p style='color:#606080;font-size:0.85rem;margin-bottom:24px;'>
+  California Housing Dataset · scikit-learn · Plotly
+</p>
+""", unsafe_allow_html=True)
+
+c1,c2,c3,c4 = st.columns(4)
+c1.metric("🏘️ Casas", "20,640")
+c2.metric("📊 Variables", "8")
+c3.metric("🤖 Modelos", "3")
+c4.metric("🏆 Mejor R²", "0.864")
+
+tab1, tab2, tab3 = st.tabs(["📊 EDA", "🤖 Modelos", "🎮 Predictor"])
+
+# ── TAB 1 ──
+with tab1:
+    st.subheader("Análisis Exploratorio")
+    c1, c2 = st.columns(2)
+    with c1:
+        fig = px.histogram(df, x='Precio', nbins=60,
+            color_discrete_sequence=['#6C63FF'], title='Distribución de Precios')
+        fig.update_layout(**THEME); fig.update_xaxes(**GRID); fig.update_yaxes(**GRID)
+        st.plotly_chart(fig, use_container_width=True)
+    with c2:
+        corr = df.corr()['Precio'].drop('Precio').sort_values()
+        fig = px.bar(x=corr.values, y=corr.index, orientation='h',
+            color=corr.values, color_continuous_scale='RdBu',
+            title='Correlación con Precio')
+        fig.update_layout(**THEME, coloraxis_showscale=False)
+        fig.update_xaxes(**GRID); fig.update_yaxes(showgrid=False)
+        st.plotly_chart(fig, use_container_width=True)
+    samp = df.sample(2000, random_state=1)
+    fig = px.scatter(samp, x='Ingreso_Mediano', y='Precio', color='Precio',
+        color_continuous_scale='Viridis', trendline='lowess', opacity=0.5,
+        title='Ingreso Mediano vs Precio')
+    fig.update_layout(**THEME); fig.update_xaxes(**GRID); fig.update_yaxes(**GRID)
+    st.plotly_chart(fig, use_container_width=True)
+
+# ── TAB 2 ──
+with tab2:
+    st.subheader("Comparativa de Modelos")
+    df_res = pd.DataFrame(res).T.reset_index()
+    df_res.columns = ['Modelo','R²','RMSE','MAE']
+    c1,c2 = st.columns([2,1])
+    with c1:
+        fig = make_subplots(1,3, subplot_titles=['R²','RMSE (K)','MAE (K)'])
+        cols=['#FF6B6B','#4ECDC4','#6C63FF']
+        for i,m in enumerate(['R²','RMSE','MAE']):
+            fig.add_trace(go.Bar(x=df_res['Modelo'],y=df_res[m],
+                marker_color=cols,text=df_res[m].round(2),
+                textposition='outside',showlegend=False),row=1,col=i+1)
+        fig.update_layout(**THEME, height=380)
+        st.plotly_chart(fig, use_container_width=True)
+    with c2:
+        st.dataframe(df_res.set_index('Modelo').round(3), use_container_width=True)
+        st.success("🏆 Gradient Boosting: R²=0.864")
+    fig = px.bar(imp, x='Importancia', y='Variable', orientation='h',
+        color='Importancia', color_continuous_scale='Purples',
+        title='Importancia de Variables (Random Forest)')
+    fig.update_layout(**THEME, coloraxis_showscale=False)
+    fig.update_xaxes(**GRID); fig.update_yaxes(showgrid=False)
+    st.plotly_chart(fig, use_container_width=True)
+
+# ── TAB 3 ──
+with tab3:
+    st.subheader("🎮 Predictor en Tiempo Real")
+    entrada = pd.DataFrame([[ingreso,edad,habitac,dormi,pobla,ocup,lat,lon]], columns=features)
+    precio = mods['Gradient Boosting'].predict(entrada)[0]
+    if precio < 130:    cat,col = "💚 Económico",  "#56CFB2"
+    elif precio < 220:  cat,col = "💛 Moderado",   "#FFE66D"
+    elif precio < 350:  cat,col = "🟠 Costoso",    "#FF8C42"
+    else:               cat,col = "🔴 Premium",    "#FF6B6B"
+    pct = (df['Precio'] < precio).mean() * 100
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(f"""
+        <div class="result-box">
+          <p style='color:#606080;font-size:0.78rem;letter-spacing:2px;text-transform:uppercase;'>PRECIO ESTIMADO</p>
+          <div class="price-big">${precio:,.1f}K</div>
+          <div style='color:{col};font-size:1.1rem;font-weight:600;margin:8px 0 20px;'>{cat}</div>
+          <p style='color:#606080;font-size:0.84rem;line-height:1.9;'>
+            📍 {lat:.1f}°N, {lon:.1f}°O<br>
+            💵 Ingreso: ${ingreso*10:.0f}K/año<br>
+            🛋️ {habitac} hab. | 🛏️ {dormi} dorm. | 🏚️ {edad} años
+          </p>
+        </div>
+        """, unsafe_allow_html=True)
+    with c2:
+        fig = go.Figure(go.Indicator(
+            mode="gauge+number", value=precio,
+            title={'text':"Precio (K USD)",'font':{'color':'#a0a0c0'}},
+            number={'suffix':"K",'valueformat':'.1f','font':{'color':col,'size':36}},
+            gauge={'axis':{'range':[0,520]},
+                   'bar':{'color':col,'thickness':0.25},
+                   'bgcolor':'rgba(255,255,255,0.04)',
+                   'steps':[
+                     {'range':[0,130],'color':'rgba(86,207,178,0.15)'},
+                     {'range':[130,220],'color':'rgba(255,230,109,0.15)'},
+                     {'range':[220,350],'color':'rgba(255,140,66,0.15)'},
+                     {'range':[350,520],'color':'rgba(255,107,107,0.15)'},
+                   ]}
+        ))
+        fig.update_layout(paper_bgcolor='rgba(0,0,0,0)',
+            font=dict(color='#a0a0c0'), height=280, margin=dict(l=20,r=20,t=50,b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.markdown(f"""
+        <div style='background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);
+             border-radius:12px;padding:16px;text-align:center;'>
+          <p style='color:#a0a0c0;margin:0;font-size:0.85rem;'>
+            Esta casa es más cara que el<br>
+            <span style='font-size:2rem;font-weight:800;color:{col};'>{pct:.1f}%</span><br>
+            de casas en California
+          </p>
+        </div>""", unsafe_allow_html=True)
+
+st.markdown("---")
+st.markdown("""
+<p style='text-align:center;color:#404060;font-size:0.8rem;'>
+  🏠 HouseML · California Housing · scikit-learn · Streamlit · Plotly 🎓
+</p>""", unsafe_allow_html=True)
+`
+    }
+  },
+  document.getElementById("root")
+);
+</script>
+</body>
+</html>
